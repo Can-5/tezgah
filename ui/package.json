@@ -1,0 +1,28 @@
+{
+  "name": "tezgah-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "check": "tsc --noEmit",
+    "test": "vite build --logLevel error && node tests/ui.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^6.0.1",
+    "@tauri-apps/api": "^2.13.0",
+    "solid-js": "^1.9.21"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vite-plugin-solid": "^2.11.17"
+  },
+  "pnpm": {
+    "overrides": {
+      "parse5": "^8.1.1"
+    }
+  }
+}
