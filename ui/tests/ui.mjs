@@ -19,7 +19,7 @@ function standIn(start) {
   const project = (name, risk, git, work, left, days, more = {}) => {
     const path = `${home}/Projeler/${name}`;
     const leftovers = left.map(([n, kind, bytes]) => ({ path: `${path}/${n}`, name: n, kind, bytes: bytes * GB }));
-    return { path, name, risk, git, work_bytes: work * GB, files: 40, leftovers, last_activity: now - days * day, secrets: [], unreadable: 0, ...more };
+    return { path, name, risk, git, work_bytes: work * GB, files: 40, leftovers, compressed: true, last_activity: now - days * day, secrets: [], unreadable: 0, ...more };
   };
   const commits = (n) => Array.from({ length: n }, (_, i) => ({ id: `a${i}`, subject: ["Kıyı çizgisini düzelt", "Add tide tables", "Faster tile loading"][i % 3], time: now - i * day }));
   const all = [
@@ -140,6 +140,7 @@ const tests = {
     await page.locator(".row").nth(2).click();
     await shot(page, "detail-dark");
     await page.locator(".legend button").click();
+    await page.getByText("Bu disk dosyaları sıkıştırıyor").waitFor();
     assert.equal(await page.locator("dialog input:checked").count(), 0);
     assert.ok(await page.locator("button.danger").isDisabled());
     await button(page, "30 gündür dokunulmayanları seç").click();
@@ -151,7 +152,7 @@ const tests = {
     await page.locator(".detail").getByRole("button", { name: "Artıkları temizle" }).click();
     assert.equal(await page.locator("dialog input:checked").count(), 2);
     await button(page, "10,2 GB sil").click();
-    await page.getByText("800 MB boşaldı.").waitFor();
+    await page.getByText("800 MB silindi.").waitFor();
     await page.getByText("cargo şu anda kullanıyor").waitFor();
     await button(page, "Kapat").click();
     assert.equal((await calls(page, "remove")).length, 2);

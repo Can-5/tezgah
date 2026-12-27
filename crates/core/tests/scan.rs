@@ -185,10 +185,14 @@ fn leftovers_need_proof() {
         "ui/node_modules/p/i.js",
         "dist/release.zip",
         "src/__pycache__/m.pyc",
+        "dist/App/node_modules/p/i.js",
+        "image/usr/lib/python3/__pycache__/m.pyc",
     ] {
         d.file(&format!("work/a/{f}"), &big);
     }
     d.file("work/a/ui/package.json", "{}");
+    // A packed application and a system image are finished work, though they look the same inside.
+    d.file("work/a/dist/App/package.json", "{}");
     fs::hard_link(d.path("work/a/target/debug/a"), d.path("work/a/target/debug/b")).unwrap();
     fs::hard_link(d.path("work/a/ui/node_modules/p/i.js"), d.path("store")).unwrap();
     let mut found: Vec<_> = d
@@ -218,6 +222,8 @@ fn removing_is_refused_unless_everything_fits() {
     let remove = |p: &Path| remove(p, &d.roots());
 
     assert_eq!(remove(&make("work/a/src")), Err(RemoveError::NotLeftover));
+    d.file("work/a/dist/App/package.json", "{}");
+    assert_eq!(remove(&make("work/a/dist/App/node_modules")), Err(RemoveError::NotLeftover));
     assert_eq!(remove(&d.path("work")), Err(RemoveError::NotAllowed));
     assert_eq!(remove(&d.path("work/a/target")), Err(RemoveError::NotAllowed), "does not exist");
     d.file("other/Cargo.toml", "x");

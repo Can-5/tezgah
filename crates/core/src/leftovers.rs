@@ -8,10 +8,17 @@ use serde::Serialize;
 use crate::model::LeftoverKind::{self, Build, Cache, Packages};
 use crate::{find, git};
 
+/// Nothing below these is a leftover: packed applications bring their own `node_modules`, and system images,
+/// installed libraries and virtual environments their own `__pycache__`.
+const FINISHED: &[&str] = &["dist", "out", "bin", "usr", "site-packages", "squashfs-root"];
+
 /// Says whether a folder can be made again. The name alone is never enough: something beside or in it must prove it.
 /// `dist`, `out` and `bin` are left out, because people keep finished releases there.
 pub fn classify(dir: &Path) -> Option<LeftoverKind> {
     let name = dir.file_name()?.to_str()?;
+    if dir.parent()?.iter().any(|part| FINISHED.iter().any(|f| part == *f)) {
+        return None;
+    }
     let beside = |files: &[&str]| dir.parent().is_some_and(|p| files.iter().any(|f| p.join(f).is_file()));
     match name {
         "target" if beside(&["Cargo.toml", "pom.xml"]) || dir.join("CACHEDIR.TAG").is_file() => Some(Build),
@@ -30,7 +37,23 @@ pub fn classify(dir: &Path) -> Option<LeftoverKind> {
     }
 }
 
-/// Space that comes free if the folder goes, and the number of folders that could not be read.
+/// Whether files here are stored compressed. Their real size is not known without root rights.
+pub fn compressed(dir: &Path) -> bool {
+    let table = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    is_compressed(&table, dir)
+}
+
+fn is_compressed(table: &str, dir: &Path) -> bool {
+    let mounts = table.lines().filter_map(|l| {
+        let mut parts = l.split(' ').skip(1);
+        // Spaces are written as \040.
+        Some((parts.next()?.replace("\\040", " "), parts.nth(1)?))
+    });
+    let nearest = mounts.filter(|(at, _)| dir.starts_with(at)).max_by_key(|(at, _)| at.len());
+    nearest.is_some_and(|(_, options)| options.split(',').any(|o| o.starts_with("compress")))
+}
+
+/// Space that comes free if the folder goes, before compression, and the number of folders that could not be read.
 /// A file with several names counts once, and not at all when one of its names lies elsewhere, as pnpm's store does.
 pub fn size(dir: &Path) -> (u64, u64) {
     let (mut bytes, mut unreadable) = (0, 0);
@@ -143,4 +166,17 @@ fn cargo_is_building(target: &Path) -> bool {
             .iter()
             .any(|n| File::open(d.join(n)).is_ok_and(locked))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compression_is_read_from_the_nearest_mount() {
+        let table = "/dev/a / ext4 rw 0 0\n/dev/b /home btrfs rw,compress=zstd:1,ssd 0 0\n/dev/c /home/a\\040b xfs rw 0 0\n";
+        let at = |p: &str| is_compressed(table, Path::new(p));
+        assert!(at("/home/x"));
+        assert!(!at("/home/a b/x") && !at("/srv") && !at("/homely"));
+    }
 }

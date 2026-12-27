@@ -34,6 +34,7 @@ export interface Project {
   work_bytes: number;
   files: number;
   leftovers: Leftover[];
+  compressed: boolean;
   last_activity: number;
   secrets: string[];
   unreadable: number;

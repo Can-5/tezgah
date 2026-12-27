@@ -39,7 +39,9 @@ Git can run programs named in a repository's configuration. `core.fsmonitor` and
 
 ## Measuring leftovers
 
-Sizes are disk blocks. A file with several names counts once, and not at all if one of the names lies outside the folder, as with pnpm's store. Copy-on-write clones on Btrfs are not noticed, so the freed space can be smaller there.
+Sizes are disk blocks. A file with several names counts once, and not at all if one of the names lies outside the folder, as with pnpm's store. Btrfs shows compressed sizes to root only, and copy-on-write clones are not noticed. So the window says when a disk compresses files: on one such disk, 142 GB of leftovers freed 48 GB.
+
+Nothing below `dist`, `out`, `bin`, `usr`, `site-packages` or `squashfs-root` counts as a leftover. Version 0.1.0 lacked this rule and offered the `node_modules` of a packed Electron application.
 
 ## Figures
 

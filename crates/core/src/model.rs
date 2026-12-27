@@ -12,6 +12,8 @@ pub struct Project {
     pub work_bytes: u64,
     pub files: u64,
     pub leftovers: Vec<Leftover>,
+    /// The disk compresses files, so less space comes free than the sizes say.
+    pub compressed: bool,
     /// Unix seconds of the last commit or file change.
     pub last_activity: i64,
     /// Files that look like passwords or keys and would end up in a commit, or already have.
@@ -75,7 +77,7 @@ pub struct Leftover {
     /// Path inside the project.
     pub name: String,
     pub kind: LeftoverKind,
-    /// Space that comes free when it is removed.
+    /// Space that comes free when it is removed, before compression.
     pub bytes: u64,
 }
 

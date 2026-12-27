@@ -57,6 +57,7 @@ export function CleanUp(props: { start: string[] }) {
       >
         <Show when={rows.length} fallback={<><p>{s.t().sheetEmpty}</p><footer><button onClick={close}>{s.t().close}</button></footer></>}>
           <p>{s.t().sheetText}</p>
+          <Show when={s.visible().some((p) => p.compressed)}><p>{s.t().compressed}</p></Show>
           <div class="pick" inert={state() === "busy"}>
             <div class="actions">
               <button onClick={() => set((r) => r.time > 0 && now - r.time > OLD)}>{s.t().selectOld}</button>

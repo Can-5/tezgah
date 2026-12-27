@@ -52,6 +52,7 @@ fn look(path: &Path, all: &HashSet<PathBuf>) -> Project {
         work_bytes: w.bytes,
         files: w.files,
         leftovers: w.leftovers,
+        compressed: leftovers::compressed(path),
         last_activity: committed.max(w.newest),
         secrets: w.secrets,
         unreadable: w.unreadable,
