@@ -6,9 +6,11 @@ mod git;
 mod leftovers;
 mod model;
 mod open;
+mod platform;
 mod scan;
 
 pub use leftovers::{RemoveError, remove};
 pub use model::*;
 pub use open::{Place, open};
+pub use platform::real;
 pub use scan::scan;

@@ -8,9 +8,25 @@ use crate::model::{Commit, Git, Repo};
 /// Longest list sent to the window. Totals are always exact.
 const SHOWN: usize = 200;
 
+/// Without this a window would flash up on Windows for every command.
+pub fn quiet(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
+/// Where Git for Windows is installed.
+#[cfg(windows)]
+pub fn home() -> Option<PathBuf> {
+    let inner = PathBuf::from(line(Path::new("."), &["--exec-path"])?);
+    inner.ancestors().find(|p| p.join("git-bash.exe").is_file()).map(Path::to_path_buf)
+}
+
 /// Runs git without network, prompts, hooks or writes to the index.
 fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<Vec<u8>, String> {
-    let mut c = Command::new("git");
+    let mut c = quiet("git");
     c.arg("-C")
         .arg(dir)
         .args([

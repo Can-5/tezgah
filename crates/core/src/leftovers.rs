@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::model::LeftoverKind::{self, Build, Cache, Packages};
+use crate::platform::{self, Id};
 use crate::{find, git};
 
 /// Nothing below these is a leftover: packed applications bring their own `node_modules`, and system images,
@@ -37,27 +37,11 @@ pub fn classify(dir: &Path) -> Option<LeftoverKind> {
     }
 }
 
-/// Whether files here are stored compressed. Their real size is not known without root rights.
-pub fn compressed(dir: &Path) -> bool {
-    let table = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    is_compressed(&table, dir)
-}
-
-fn is_compressed(table: &str, dir: &Path) -> bool {
-    let mounts = table.lines().filter_map(|l| {
-        let mut parts = l.split(' ').skip(1);
-        // Spaces are written as \040.
-        Some((parts.next()?.replace("\\040", " "), parts.nth(1)?))
-    });
-    let nearest = mounts.filter(|(at, _)| dir.starts_with(at)).max_by_key(|(at, _)| at.len());
-    nearest.is_some_and(|(_, options)| options.split(',').any(|o| o.starts_with("compress")))
-}
-
 /// Space that comes free if the folder goes, before compression, and the number of folders that could not be read.
 /// A file with several names counts once, and not at all when one of its names lies elsewhere, as pnpm's store does.
 pub fn size(dir: &Path) -> (u64, u64) {
     let (mut bytes, mut unreadable) = (0, 0);
-    let mut linked: HashMap<(u64, u64), (u64, u64)> = HashMap::new();
+    let mut linked: HashMap<Id, (u64, u64)> = HashMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         let Ok(entries) = fs::read_dir(&d) else {
@@ -68,10 +52,11 @@ pub fn size(dir: &Path) -> (u64, u64) {
             let Ok(m) = e.metadata() else { continue };
             if m.is_dir() {
                 stack.push(e.path());
-            } else if m.nlink() > 1 {
-                linked.entry((m.dev(), m.ino())).or_insert((m.nlink(), m.blocks() * 512)).0 -= 1;
+            } else if let Some((id, names)) = platform::shared(&e.path(), &m) {
+                let left = &mut linked.entry(id).or_insert((names, platform::space(&m))).0;
+                *left = left.saturating_sub(1);
             } else {
-                bytes += m.blocks() * 512;
+                bytes += platform::space(&m);
             }
         }
     }
@@ -98,8 +83,8 @@ pub enum RemoveError {
 
 /// Deletes one leftover for good and returns the freed bytes. Checks everything anew, since the scan may be old.
 pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<u64, RemoveError> {
-    let real = path.canonicalize().map_err(|_| RemoveError::NotAllowed)?;
-    let below = |r: &PathBuf| r.canonicalize().is_ok_and(|r| real != r && real.starts_with(r));
+    let real = platform::real(path).map_err(|_| RemoveError::NotAllowed)?;
+    let below = |r: &PathBuf| platform::real(r).is_ok_and(|r| real != r && real.starts_with(r));
     if real != path || !real.is_dir() || !roots.iter().any(below) {
         return Err(RemoveError::NotAllowed);
     }
@@ -108,8 +93,7 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<u64, RemoveError> {
         return Err(RemoveError::NotLeftover);
     }
     // Something mounted here is not ours to empty.
-    let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
-    if device(&real) != device(parent) {
+    if platform::disk(&real) != platform::disk(parent) {
         return Err(RemoveError::NotAllowed);
     }
     match git::tracked(parent, &[&real]) {
@@ -117,7 +101,8 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<u64, RemoveError> {
         Err(e) if parent.ancestors().any(find::is_repo) => return Err(RemoveError::Failed(e)),
         _ => {}
     }
-    if let Some(program) = user(&real, parent) {
+    // Unsure means not deleted.
+    if let Some(program) = user(&real, parent).map_err(RemoveError::Failed)? {
         return Err(RemoveError::InUse(program));
     }
     let (bytes, _) = size(&real);
@@ -126,21 +111,15 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<u64, RemoveError> {
 }
 
 /// A program that would break: a running build, one started from this folder, or a server on these packages.
-fn user(dir: &Path, parent: &Path) -> Option<String> {
+fn user(dir: &Path, parent: &Path) -> Result<Option<String>, String> {
     if cargo_is_building(dir) {
-        return Some("cargo".into());
+        return Ok(Some("cargo".into()));
     }
     let packages = dir.ends_with("node_modules");
-    for p in fs::read_dir("/proc").ok()?.flatten() {
-        let link = |name: &str| fs::read_link(p.path().join(name)).unwrap_or_default();
-        let (exe, cwd) = (link("exe"), link("cwd"));
-        let name = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let server = packages && cwd.starts_with(parent) && matches!(name.as_str(), "node" | "bun" | "deno");
-        if exe.starts_with(dir) || cwd.starts_with(dir) || server {
-            return Some(name);
-        }
-    }
-    None
+    Ok(platform::programs()?.into_iter().find_map(|p| {
+        let server = packages && p.folder.starts_with(parent) && matches!(p.name.as_str(), "node" | "bun" | "deno");
+        (p.file.starts_with(dir) || p.folder.starts_with(dir) || server).then_some(p.name)
+    }))
 }
 
 /// Cargo holds a lock on a file in each profile folder: target/debug, target/<triple>/release.
@@ -166,17 +145,4 @@ fn cargo_is_building(target: &Path) -> bool {
             .iter()
             .any(|n| File::open(d.join(n)).is_ok_and(locked))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compression_is_read_from_the_nearest_mount() {
-        let table = "/dev/a / ext4 rw 0 0\n/dev/b /home btrfs rw,compress=zstd:1,ssd 0 0\n/dev/c /home/a\\040b xfs rw 0 0\n";
-        let at = |p: &str| is_compressed(table, Path::new(p));
-        assert!(at("/home/x"));
-        assert!(!at("/home/a b/x") && !at("/srv") && !at("/homely"));
-    }
 }

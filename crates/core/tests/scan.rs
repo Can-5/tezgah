@@ -1,5 +1,4 @@
 use std::fs::{self, File};
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -8,6 +7,33 @@ use std::sync::atomic::AtomicBool;
 use tempfile::TempDir;
 use tezgah_core::*;
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+// Windows lets only developers make links, and the CI machines count as such.
+#[cfg(windows)]
+use std::os::windows::fs::symlink_dir as symlink;
+
+/// A program that only waits.
+fn sleeper(folder: &Path) -> std::process::Child {
+    let (name, args): (&str, &[&str]) = if cfg!(windows) {
+        ("ping", &["-n", "30", "127.0.0.1"])
+    } else {
+        ("sleep", &["30"])
+    };
+    let mut c = Command::new(name);
+    c.args(args).current_dir(folder).stdout(std::process::Stdio::null());
+    c.spawn().unwrap()
+}
+
+/// Removes a link, not what it points to.
+fn unlink(link: &Path) {
+    if cfg!(windows) {
+        fs::remove_dir(link).unwrap()
+    } else {
+        fs::remove_file(link).unwrap()
+    }
+}
+
 struct Desk(TempDir);
 
 impl Desk {
@@ -15,7 +41,7 @@ impl Desk {
         Self(TempDir::new().unwrap())
     }
     fn path(&self, p: &str) -> PathBuf {
-        self.0.path().canonicalize().unwrap().join(p)
+        p.split('/').fold(real(self.0.path()).unwrap(), |at, part| at.join(part))
     }
     fn file(&self, p: &str, text: &str) {
         let f = self.path(p);
@@ -28,7 +54,10 @@ impl Desk {
             .arg(self.path(dir))
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
             .args(args);
-        let out = c.env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        let out = c
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
     /// A repository with one commit, pushed to a remote on the same disk.
@@ -169,7 +198,7 @@ fn nested_folders_and_links() {
     d.file("work/x/packages/y/package.json", "{}");
     d.file("elsewhere/go.mod", "x");
     symlink(d.path("elsewhere"), d.path("work/link")).unwrap();
-    symlink("/", d.path("work/x/disk")).unwrap();
+    symlink(if cfg!(windows) { "C:\\" } else { "/" }, d.path("work/x/disk")).unwrap();
     let paths: Vec<_> = d.scan().into_iter().map(|p| p.path).collect();
     assert_eq!(paths, [d.path("work/group/deep/x"), d.path("work/x")]);
 }
@@ -234,8 +263,8 @@ fn removing_is_refused_unless_everything_fits() {
     );
     symlink(d.path("other/target"), d.path("work/a/target")).unwrap();
     assert_eq!(remove(&d.path("work/a/target")), Err(RemoveError::NotAllowed), "a link");
-    assert_eq!(remove(&d.path("work/a/../a/target")), Err(RemoveError::NotAllowed));
-    fs::remove_file(d.path("work/a/target")).unwrap();
+    assert_eq!(remove(&d.path("work").join("a/../a/target")), Err(RemoveError::NotAllowed));
+    unlink(&d.path("work/a/target"));
     assert!(d.path("other/target/f").exists());
 
     let target = make("work/a/target");
@@ -250,7 +279,7 @@ fn removing_is_refused_unless_everything_fits() {
     assert_eq!(remove(&target), Err(RemoveError::InUse("cargo".into())));
     drop(lock);
 
-    let mut sleeper = Command::new("sleep").arg("30").current_dir(&target).spawn().unwrap();
+    let mut sleeper = sleeper(&target);
     let answer = remove(&target);
     sleeper.kill().unwrap();
     sleeper.wait().unwrap();

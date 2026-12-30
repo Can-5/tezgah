@@ -1,0 +1,88 @@
+# Tests and packs Tezgâh on every system. A tag v* also makes a draft release.
+name: check
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system that has WebKitGTK 4.1, so that the packages run on everything newer.
+          - { name: linux-x64, os: ubuntu-22.04, options: "--bundles deb,rpm,appimage" }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, options: "--bundles deb,rpm,appimage" }
+          - { name: macos, os: macos-latest, options: "--bundles app,dmg --target universal-apple-darwin" }
+          - { name: windows, os: windows-latest, options: "--bundles nsis,msi" }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev patchelf file xdg-utils rpm zstd xvfb xauth imagemagick
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: npm install --global pnpm@10.34.9 && pnpm --dir ui install --ignore-workspace --frozen-lockfile
+      - run: pnpm --dir ui build
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - if: matrix.name == 'linux-x64'
+        run: ui/node_modules/.bin/playwright install --with-deps chromium && pnpm --dir ui test
+      - run: tools/package.sh ${{ matrix.options }}
+      - name: Collect the packages
+        run: |
+          mkdir packages
+          find target -path '*bundle*' -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} packages/ \;
+          if [ "${{ matrix.name }}" = linux-x64 ]; then tools/arch.sh packages/*.deb packages; fi
+          ls -l packages
+      - name: The program starts and stays open
+        run: |
+          case $RUNNER_OS in
+            Linux) xvfb-run -a -s '-screen 0 1280x800x24' tools/try.sh target/release/tezgah picture.png ;;
+            macOS) tools/try.sh target/universal-apple-darwin/release/bundle/macos/Tezgah.app/Contents/MacOS/tezgah picture.png ;;
+            Windows) tools/try.sh target/release/tezgah.exe picture.png ;;
+          esac
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: picture-${{ matrix.name }}
+          path: picture.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.name }}
+          path: packages/*
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: packages
+          merge-multiple: true
+      - run: cd packages && sha256sum -- * > SHA256SUMS && gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "Tezgâh ${GITHUB_REF_NAME#v}" --notes "" -- *
+        env:
+          GH_TOKEN: ${{ github.token }}

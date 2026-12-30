@@ -16,10 +16,10 @@ export function App() {
   const keys = (e: KeyboardEvent) => {
     if (document.querySelector("dialog[open]")) return;
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
-    if ((e.key === "/" && !typing) || (e.key === "f" && e.ctrlKey)) {
+    if ((e.key === "/" && !typing) || (e.key === "f" && (e.ctrlKey || e.metaKey))) {
       e.preventDefault();
       search?.focus();
-    } else if (e.key === "F5" || (e.key === "r" && e.ctrlKey)) {
+    } else if (e.key === "F5" || (e.key === "r" && (e.ctrlKey || e.metaKey))) {
       e.preventDefault();
       s.rescan();
     } else if (e.key === "Escape") {

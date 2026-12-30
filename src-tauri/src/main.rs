@@ -1,3 +1,6 @@
+// No console behind the window on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod settings;
 
 use std::path::{Path, PathBuf};
@@ -39,6 +42,8 @@ struct Initial {
     /// Folders where projects are often kept, if they exist.
     suggestions: Vec<PathBuf>,
     version: &'static str,
+    /// "linux", "macos" or "windows".
+    system: &'static str,
 }
 
 #[tauri::command]
@@ -55,6 +60,8 @@ fn initial(app: AppHandle, desk: State<'_, Desk>) -> Result<Initial, String> {
         "git",
         "repos",
         "workspace",
+        "Developer",
+        "source/repos",
     ]
     .iter()
     .map(|n| home.join(n))
@@ -66,6 +73,7 @@ fn initial(app: AppHandle, desk: State<'_, Desk>) -> Result<Initial, String> {
         home,
         suggestions,
         version: env!("CARGO_PKG_VERSION"),
+        system: std::env::consts::OS,
     })
 }
 
@@ -103,7 +111,7 @@ async fn add_root(app: AppHandle, desk: State<'_, Desk>, title: String) -> Resul
 #[tauri::command]
 fn use_root(desk: State<'_, Desk>, folder: PathBuf) -> Result<Settings, String> {
     // Without links, so that paths from a scan compare equal to real ones.
-    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+    let folder = tezgah_core::real(&folder).map_err(|e| e.to_string())?;
     desk.change(|s| {
         // A folder inside another one would be scanned twice.
         if !s.roots.iter().any(|r| folder.starts_with(r)) {
@@ -150,7 +158,7 @@ fn open(desk: State<'_, Desk>, path: PathBuf, place: Place) -> Result<(), String
                 .settings()
                 .roots
                 .iter()
-                .any(|r| p.canonicalize().is_ok_and(|p| p.starts_with(r)))
+                .any(|r| tezgah_core::real(p).is_ok_and(|p| p.starts_with(r)))
     };
     if !known(&path) {
         return Err("not a known folder".into());

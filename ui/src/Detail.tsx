@@ -44,7 +44,7 @@ export function Detail(props: { project: Project }) {
 
       <Show when={steps().length}>
         <div class="how">
-          <h3>{s.t().how}</h3>
+          <h3>{s.initial()!.system === "windows" ? s.t().howWindows : s.t().how}</h3>
           <pre>{steps().join("\n")}</pre>
           <button onClick={copy}>{copied() ? s.t().copied : s.t().copy}</button>
         </div>

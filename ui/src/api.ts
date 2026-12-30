@@ -41,7 +41,7 @@ export interface Project {
 }
 
 export interface Settings { roots: string[]; hidden: string[]; language: Language }
-export interface Initial { settings: Settings; home: string; suggestions: string[]; version: string }
+export interface Initial { settings: Settings; home: string; suggestions: string[]; version: string; system: string }
 export interface Found { scan: number; total: number; project: Project }
 
 export interface RemoveError {

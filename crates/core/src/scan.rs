@@ -1,12 +1,11 @@
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::thread;
 
 use crate::model::{Git, Leftover, Project, Risk};
-use crate::{find, git, leftovers};
+use crate::{find, git, leftovers, platform};
 
 /// Looks at every project below the roots, several at a time. `found` gets each result and the total number.
 /// Returns false when stopped.
@@ -52,7 +51,7 @@ fn look(path: &Path, all: &HashSet<PathBuf>) -> Project {
         work_bytes: w.bytes,
         files: w.files,
         leftovers: w.leftovers,
-        compressed: leftovers::compressed(path),
+        compressed: platform::compressed(path),
         last_activity: committed.max(w.newest),
         secrets: w.secrets,
         unreadable: w.unreadable,
@@ -93,7 +92,13 @@ fn walk(root: &Path, all: &HashSet<PathBuf>) -> Walk {
             let Ok(m) = e.metadata() else { continue };
             let path = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            let inside = || path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
+            // Git writes / everywhere, and so do the suggested commands.
+            let inside = || {
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace(MAIN_SEPARATOR, "/")
+            };
             if m.is_dir() {
                 if history {
                     stack.push((path, true));
@@ -113,14 +118,15 @@ fn walk(root: &Path, all: &HashSet<PathBuf>) -> Walk {
                 }
                 continue;
             }
-            w.bytes += m.blocks() * 512;
+            w.bytes += platform::space(&m);
             if history || (name == ".git" && dir == root) {
                 continue;
             }
             w.files += 1;
             // Clocks can be wrong, and a date in the future would stay on top for ever.
-            if m.mtime() <= now() {
-                w.newest = w.newest.max(m.mtime());
+            let changed = platform::changed(&m);
+            if changed <= now() {
+                w.newest = w.newest.max(changed);
             }
             if m.is_file() && is_secret(&name) {
                 w.secrets.push(inside());

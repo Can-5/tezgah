@@ -26,7 +26,21 @@ pub fn open(dir: &Path, place: Place) -> io::Result<()> {
         Ok(())
     };
     match place {
+        #[cfg(target_os = "macos")]
+        Place::Files => start("open", &["."]),
+        #[cfg(target_os = "macos")]
+        Place::Terminal => start("open", &["-a", "Terminal", "."]),
+        #[cfg(windows)]
+        Place::Files => start("explorer", &["."]),
+        // The suggested commands are written for Git Bash, which comes with git.
+        #[cfg(windows)]
+        Place::Terminal => match crate::git::home() {
+            Some(git) => start(&git.join("git-bash.exe").to_string_lossy(), &[]),
+            None => start("cmd", &["/c", "start", "cmd"]),
+        },
+        #[cfg(not(any(target_os = "macos", windows)))]
         Place::Files => start("xdg-open", &["."]),
+        #[cfg(not(any(target_os = "macos", windows)))]
         Place::Terminal => {
             // All of these start in the folder they are called from.
             let names = [

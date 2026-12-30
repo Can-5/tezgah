@@ -36,7 +36,7 @@ function standIn(start) {
   window.calls = [];
   const answers = {
     "plugin:event|listen": (a) => (window.found = callbacks[a.handler], 1),
-    initial: () => ({ settings, home, suggestions: [`${home}/Projeler`], version: "0.1.0" }),
+    initial: () => ({ settings, home, suggestions: [`${home}/Projeler`], version: "0.1.0", system: start.system ?? "linux" }),
     scan: async ({ scan }) => {
       if (start.fail) throw "disk is on fire";
       const list = settings.roots.length && !start.empty ? all : [];
