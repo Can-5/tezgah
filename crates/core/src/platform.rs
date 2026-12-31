@@ -72,14 +72,15 @@ pub use files::{disk, shared, space};
 /// Free bytes on the disks of these folders together, after waiting until deleted files have really gone.
 #[cfg(unix)]
 pub fn free(folders: &[PathBuf]) -> Option<u64> {
-    let mut disks = std::collections::HashSet::new();
+    let mut disks = std::collections::HashMap::new();
     for f in folders {
         settle(f);
         let s = rustix::fs::statvfs(f).ok()?;
-        // Parts of one Btrfs disk have numbers of their own, but share the space. So the space tells disks apart.
-        disks.insert((s.f_blocks * s.f_frsize, s.f_bavail * s.f_frsize));
+        // Parts of one Btrfs disk have numbers of their own, but the same total size. Two disks of exactly the same size
+        // count as one: better to say too little than to count the free space of a disk twice.
+        disks.entry(s.f_blocks * s.f_frsize).or_insert(s.f_bavail * s.f_frsize);
     }
-    Some(disks.iter().map(|d| d.1).sum())
+    Some(disks.values().sum())
 }
 
 /// Other systems say it only through unsafe calls.
