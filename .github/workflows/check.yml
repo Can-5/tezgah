@@ -51,7 +51,7 @@ jobs:
       - name: Collect the packages
         run: |
           mkdir packages
-          find target -path '*bundle*' -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} packages/ \;
+          find target -path '*bundle*' -type f ! -name 'linuxdeploy*' \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} packages/ \;
           if [ "${{ matrix.name }}" = linux-x64 ]; then tools/arch.sh packages/*.deb packages; fi
           ls -l packages
       - name: The program starts and stays open
