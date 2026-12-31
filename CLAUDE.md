@@ -6,7 +6,7 @@ Desktop app: which projects exist only on this disk, and which build leftovers c
 - Rust: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `cargo deny check`
 - Interface: `pnpm --dir ui check`, `pnpm --dir ui test` (browser with a stand-in for Rust; `node tests/ui.mjs <folder>` also saves pictures)
 - Look at real folders: `cargo run --release -p tezgah-core --example scan <folder>` (read-only)
-- App: `cargo tauri dev`, `tools/package.sh rpm`
+- App: `cargo tauri dev`, `tools/package.sh --bundles rpm`
 
 ## Rules
 - Deleting is the dangerous part. A new kind of leftover needs proof beyond its name, and a test. Never add `dist`, `out` or `bin`.

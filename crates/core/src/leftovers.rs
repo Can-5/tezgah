@@ -32,9 +32,31 @@ pub fn classify(dir: &Path) -> Option<LeftoverKind> {
         ".next" | ".svelte-kit" | ".turbo" | ".parcel-cache" | ".nuxt" if beside(&["package.json"]) => Some(Cache),
         ".godot" if beside(&["project.godot"]) => Some(Cache),
         ".dart_tool" if beside(&["pubspec.yaml"]) => Some(Cache),
-        "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".ruff_cache" => Some(Cache),
+        "__pycache__" if only_compiled(dir) => Some(Cache),
+        ".pytest_cache" | ".mypy_cache" | ".ruff_cache" if dir.join("CACHEDIR.TAG").is_file() => Some(Cache),
         _ => None,
     }
+}
+
+fn only_compiled(dir: &Path) -> bool {
+    let compiled = |name: &str| name.contains(".pyc") || name.contains(".pyo") || name.contains(".nbi") || name.contains(".nbc");
+    fs::read_dir(dir).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| compiled(&e.file_name().to_string_lossy()))))
+}
+
+/// Whether someone keeps a repository or a worktree in here. That is work, whatever the folder is called.
+pub fn holds_repo(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.file_name() == ".git" {
+                return true;
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(e.path());
+            }
+        }
+    }
+    false
 }
 
 /// Space that comes free if the folder goes, before compression, and the number of folders that could not be read.
@@ -89,11 +111,11 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<u64, RemoveError> {
         return Err(RemoveError::NotAllowed);
     }
     let parent = real.parent().ok_or(RemoveError::NotAllowed)?;
-    if classify(&real).is_none() || find::is_repo(&real) {
+    if classify(&real).is_none() || holds_repo(&real) {
         return Err(RemoveError::NotLeftover);
     }
     // Something mounted here is not ours to empty.
-    if platform::disk(&real) != platform::disk(parent) {
+    if platform::disk(&real) != platform::disk(parent) || platform::mounted_below(&real) {
         return Err(RemoveError::NotAllowed);
     }
     match git::tracked(parent, &[&real]) {
@@ -117,7 +139,7 @@ fn user(dir: &Path, parent: &Path) -> Result<Option<String>, String> {
     }
     let packages = dir.ends_with("node_modules");
     Ok(platform::programs()?.into_iter().find_map(|p| {
-        let server = packages && p.folder.starts_with(parent) && matches!(p.name.as_str(), "node" | "bun" | "deno");
+        let server = packages && p.folder.starts_with(parent) && p.runs_scripts();
         (p.file.starts_with(dir) || p.folder.starts_with(dir) || server).then_some(p.name)
     }))
 }

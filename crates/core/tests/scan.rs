@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,11 +35,11 @@ fn unlink(link: &Path) {
     }
 }
 
-struct Desk(TempDir);
+struct Desk(TempDir, HashMap<PathBuf, Backup>);
 
 impl Desk {
     fn new() -> Self {
-        Self(TempDir::new().unwrap())
+        Self(TempDir::new().unwrap(), HashMap::new())
     }
     fn path(&self, p: &str) -> PathBuf {
         p.split('/').fold(real(self.0.path()).unwrap(), |at, part| at.join(part))
@@ -70,6 +71,15 @@ impl Desk {
         self.git(&format!("remotes/{name}.git"), &["init", "--bare"]);
         self.git(&format!("work/{name}"), &["remote", "add", "origin", remote.to_str().unwrap()]);
         self.git(&format!("work/{name}"), &["push", "-u", "origin", "main"]);
+        // Pushes still go to the folder, but the address is that of another computer.
+        self.git(
+            &format!("work/{name}"),
+            &["config", "remote.origin.pushurl", remote.to_str().unwrap()],
+        );
+        self.git(
+            &format!("work/{name}"),
+            &["remote", "set-url", "origin", "https://example.org/x.git"],
+        );
     }
     fn commit(&self, name: &str, text: &str) {
         self.git(&format!("work/{name}"), &["add", "-A"]);
@@ -80,7 +90,10 @@ impl Desk {
     }
     fn scan(&self) -> Vec<Project> {
         let out = Mutex::new(Vec::new());
-        assert!(scan(&self.roots(), &AtomicBool::new(false), |p, _| out.lock().unwrap().push(p)));
+        assert!(scan(&self.roots(), &self.1, &AtomicBool::new(false), |p, _| out
+            .lock()
+            .unwrap()
+            .push(p)));
         let mut out = out.into_inner().unwrap();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         out
@@ -300,9 +313,186 @@ fn scanning_changes_nothing_and_can_stop() {
         "work/a",
         &["config", "core.fsmonitor", &format!("touch {}", d.path("ran").display())],
     );
+    #[cfg(unix)]
+    signature_trap(&d);
     let index = fs::read(d.path("work/a/.git/index")).unwrap();
     d.scan();
     assert_eq!(index, fs::read(d.path("work/a/.git/index")).unwrap());
     assert!(!d.path("ran").exists());
-    assert!(!scan(&d.roots(), &AtomicBool::new(true), |_, _| panic!("stopped")));
+    assert!(!scan(&d.roots(), &d.1, &AtomicBool::new(true), |_, _| panic!("stopped")));
+}
+
+#[test]
+fn ignored_files_are_named_but_leftovers_are_not() {
+    let d = Desk::new();
+    d.pushed("a");
+    d.file("work/a/.gitignore", "/target\n.env\nnotes/\nmix/\n");
+    d.commit("a", "rules");
+    d.git("work/a", &["push"]);
+    assert_eq!((d.one("a").risk, d.one("a").ignored_total), (Risk::Safe, 0));
+    let big = "x".repeat(100_000);
+    d.file("work/a/target/debug/a", &big);
+    d.file("work/a/.env", "KEY=1");
+    d.file("work/a/notes/ü.txt", &big);
+    d.file("work/a/mix/package.json", "{}");
+    d.file("work/a/mix/node_modules/p/i.js", &big);
+    d.file("work/a/src/__pycache__/m.pyc", &big);
+    let p = d.one("a");
+    let mut names: Vec<_> = p.ignored.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names[0], "notes/", "largest first");
+    names.sort();
+    assert_eq!(names, [".env", "mix/", "notes/"]);
+    assert!(
+        p.ignored.iter().find(|i| i.name == "mix/").unwrap().bytes < 50_000,
+        "without the packages in it"
+    );
+}
+
+/// What a backup would remember of the project as it is now.
+fn copy(d: &mut Desk, name: &str) {
+    d.file("usb/copy", "x");
+    let (path, file) = (d.path(&format!("work/{name}")), d.path("usb/copy"));
+    let state = state(&path, &d.roots());
+    d.1.insert(
+        path,
+        Backup {
+            file,
+            time: 0,
+            bytes: 1,
+            state,
+        },
+    );
+}
+
+#[test]
+fn a_copy_counts_until_something_changes() {
+    let mut d = Desk::new();
+    d.pushed("a");
+    d.file("work/a/new", "x");
+    assert_eq!(d.one("a").risk, Risk::Uncommitted);
+    copy(&mut d, "a");
+    assert_eq!(d.one("a").risk, Risk::BackedUp);
+    d.file("work/a/target/debug/x", "x");
+    assert_eq!(d.one("a").risk, Risk::BackedUp, "leftovers do not matter");
+
+    // Moving old files in changes none of their dates.
+    d.file("old/notes/n", "x");
+    fs::rename(d.path("old/notes"), d.path("work/a/notes")).unwrap();
+    assert_eq!(d.one("a").risk, Risk::Uncommitted);
+    copy(&mut d, "a");
+    d.git("work/a", &["commit", "--allow-empty", "-m", "only in git"]);
+    assert_eq!(d.one("a").risk, Risk::Unpushed);
+
+    copy(&mut d, "a");
+    assert_eq!(d.one("a").risk, Risk::BackedUp);
+    fs::write(d.path("usb/copy"), "").unwrap();
+    assert_eq!(d.one("a").risk, Risk::Unpushed, "the copy was emptied");
+    copy(&mut d, "a");
+    fs::remove_file(d.path("usb/copy")).unwrap();
+    let p = d.one("a");
+    assert_eq!((p.risk, p.backup), (Risk::Unpushed, None), "the copy was deleted");
+}
+
+#[test]
+fn a_copy_without_the_history_does_not_count() {
+    let mut d = Desk::new();
+    d.pushed("a");
+    let origin = d.path("work/a");
+    d.git("work", &["clone", "-q", "-s", origin.to_str().unwrap(), "shared"]);
+    d.git("work/a", &["worktree", "add", "-q", "../tree"]);
+    d.commit("tree", "in the worktree");
+    for name in ["shared", "tree"] {
+        copy(&mut d, name);
+        assert_ne!(d.one(name).risk, Risk::BackedUp, "{name}");
+        assert_ne!(d.one(name).risk, Risk::Safe, "{name}");
+    }
+}
+
+#[test]
+fn work_in_a_leftover_folder_is_work() {
+    let d = Desk::new();
+    d.pushed("a");
+    d.file("work/a/.gitignore", "target\n");
+    d.commit("a", "rules");
+    d.git("work/a", &["push"]);
+    d.file("work/a/target/exp/main.rs", "x");
+    d.git("work/a/target/exp", &["init", "-q"]);
+    let p = d.one("a");
+    assert!(p.leftovers.is_empty());
+    assert_eq!((p.risk, p.inner[0].name.as_str()), (Risk::OnlyHere, "target/exp"));
+    assert_eq!(remove(&d.path("work/a/target"), &d.roots()), Err(RemoveError::NotLeftover));
+
+    d.file("work/a/src/__pycache__/thesis.txt", "x");
+    d.file("work/a/.mypy_cache/thesis.txt", "x");
+    assert!(d.one("a").leftovers.is_empty(), "a name proves nothing");
+
+    // Tracked although it is called build: a change in it must be seen.
+    let mut d = Desk::new();
+    d.pushed("g");
+    d.file("work/g/build.gradle", "x");
+    d.file("work/g/build/important.txt", "x");
+    d.commit("g", "build");
+    copy(&mut d, "g");
+    assert_eq!(d.one("g").risk, Risk::BackedUp);
+    d.file("work/g/build/important.txt", "changed");
+    assert_eq!(d.one("g").risk, Risk::Unpushed);
+}
+
+#[test]
+fn safe_means_on_another_computer() {
+    let d = Desk::new();
+    d.pushed("a");
+    let folder = d.path("remotes/a.git");
+    d.git("work/a", &["remote", "set-url", "origin", folder.to_str().unwrap()]);
+    assert_eq!((d.one("a").risk, d.repo("a").remote_here), (Risk::OnlyHere, true));
+
+    d.pushed("t");
+    d.git("work/t", &["checkout", "-q", "--detach"]);
+    d.commit("t", "tagged");
+    d.git("work/t", &["tag", "v1"]);
+    d.git("work/t", &["checkout", "-q", "main"]);
+    assert_eq!((d.one("t").risk, d.repo("t").unpushed_total), (Risk::Unpushed, 1));
+
+    for mark in ["--skip-worktree", "--assume-unchanged"] {
+        d.pushed(mark);
+        d.git(&format!("work/{mark}"), &["update-index", mark, "Cargo.toml"]);
+        assert_eq!(d.one(mark).risk, Risk::Safe);
+        d.file(&format!("work/{mark}/Cargo.toml"), "local");
+        assert_eq!(
+            (d.one(mark).risk, d.repo(mark).changed),
+            (Risk::Uncommitted, vec!["Cargo.toml".to_owned()])
+        );
+    }
+}
+
+#[test]
+fn copies_are_refused_on_the_same_disk() {
+    let d = Desk::new();
+    d.pushed("a");
+    d.file("usb/x", "");
+    let go = |p: &str| backup(&d.path(p), &d.roots(), &d.path("usb"), 0, &AtomicBool::new(false), |_| {});
+    assert_eq!(go("work/a"), Err(BackupError::SameDisk));
+    assert_eq!(go("remotes/a.git"), Err(BackupError::NotAllowed));
+    assert_eq!(go("work/a/.git"), Err(BackupError::NotAllowed));
+}
+
+/// Leaves a signed commit in a repository that names its own program to check signatures.
+#[cfg(unix)]
+fn signature_trap(d: &Desk) {
+    d.file("sign", &format!("#!/bin/sh\ntouch '{}'\n", d.path("ran").display()));
+    fs::set_permissions(d.path("sign"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    d.git("work/a", &["config", "log.showSignature", "true"]);
+    d.git("work/a", &["config", "gpg.program", d.path("sign").to_str().unwrap()]);
+    let commit = r#"{ echo "tree $(git write-tree)"; echo 'author t <t@t> 1 +0000'; echo 'committer t <t@t> 1 +0000'
+        echo 'gpgsig -----BEGIN PGP SIGNATURE-----'; echo ' '; echo ' x'; echo ' -----END PGP SIGNATURE-----'; echo; echo signed
+        } | git hash-object -t commit -w --stdin | xargs git update-ref refs/heads/signed"#;
+    let done = Command::new("sh")
+        .args(["-c", commit])
+        .current_dir(d.path("work/a"))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    d.git("work/a", &["log", "-1", "signed"]);
+    assert!(d.path("ran").exists(), "the trap works");
+    fs::remove_file(d.path("ran")).unwrap();
 }

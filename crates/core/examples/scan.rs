@@ -8,7 +8,9 @@ fn main() {
     let roots: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     let all = Mutex::new(Vec::new());
     let begun = std::time::Instant::now();
-    tezgah_core::scan(&roots, &AtomicBool::new(false), |p, _| all.lock().unwrap().push(p));
+    tezgah_core::scan(&roots, &Default::default(), &AtomicBool::new(false), |p, _| {
+        all.lock().unwrap().push(p)
+    });
     let time = begun.elapsed();
     let mut all = all.into_inner().unwrap();
     all.sort_by_key(|p| p.risk);
@@ -27,11 +29,12 @@ fn main() {
             tezgah_core::Git::Failed { message } => format!("failed: {}", message.lines().next().unwrap_or("")),
         };
         println!(
-            "{:<12} {:<22} {:>7} MB work {:>7} MB leftovers  {git}  {}",
+            "{:<12} {:<22} {:>7} MB work {:>7} MB leftovers {:>5} MB ignored  {git}  {}",
             format!("{:?}", p.risk),
             p.name,
             p.work_bytes >> 20,
             left >> 20,
+            p.ignored_bytes >> 20,
             p.secrets.join(" ")
         );
     }

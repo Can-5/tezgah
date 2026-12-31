@@ -1,11 +1,11 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { api } from "./api";
+import { BackUp } from "./BackUp";
 import { Board } from "./Board";
 import { CleanUp } from "./CleanUp";
 import { Detail } from "./Detail";
 import { Folders } from "./Folders";
 import * as s from "./store";
-import { summary } from "./text";
 
 export function App() {
   const [folders, setFolders] = createSignal(false);
@@ -40,7 +40,7 @@ export function App() {
   window.addEventListener("keydown", keys);
   onCleanup(() => window.removeEventListener("keydown", keys));
 
-  const atRisk = () => s.counts().all - s.counts().safe;
+  const atRisk = () => s.counts().all - s.counts().safe - s.counts().backed_up;
   const leftovers = () => s.visible().reduce((n, p) => n + s.leftoverBytes(p), 0);
 
   return (
@@ -62,7 +62,8 @@ export function App() {
             <div class="legend">
               <span class="key work">{s.t().work} <b>{s.size(s.visible().reduce((n, p) => n + p.work_bytes, 0))}</b></span>
               <span class="key dust">{s.t().leftovers} <b>{s.size(leftovers())}</b></span>
-              <button class="strong" disabled={!leftovers()} onClick={() => s.setSheet([])}>{s.t().clean}</button>
+              <button onClick={() => s.setBackupSheet([])}>{s.t().backup.title}</button>
+              <button class="strong" onClick={() => s.setSheet([])}>{s.t().clean}</button>
             </div>
           </Show>
         </header>
@@ -107,7 +108,7 @@ export function App() {
                         <i class={`mark ${p.risk}`} />
                         <span class="name">{p.name}</span>
                         <span class="when">{s.ago(p.last_activity)}</span>
-                        <span class="what">{summary(s.t(), p)}</span>
+                        <span class="what">{s.summary(p)}</span>
                         <span class="dust-size">{s.leftoverBytes(p) >= 1e6 ? s.size(s.leftoverBytes(p)) : ""}</span>
                       </button>
                     </li>
@@ -125,6 +126,7 @@ export function App() {
       </Show>
       <Show when={folders()}><Folders close={() => setFolders(false)} /></Show>
       <Show when={s.sheet()} keyed>{(start) => <CleanUp start={start} />}</Show>
+      <Show when={s.backupSheet()} keyed>{(start) => <BackUp start={start} />}</Show>
     </Show>
   );
 }

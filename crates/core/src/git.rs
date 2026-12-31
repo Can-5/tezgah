@@ -36,6 +36,9 @@ fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<Vec<u8>, String> {
             "core.hooksPath=/dev/null",
             "-c",
             "core.quotePath=false",
+            // Would start the program that gpg.program names.
+            "-c",
+            "log.showSignature=false",
         ])
         .args(args);
     c.env("GIT_OPTIONAL_LOCKS", "0")
@@ -92,13 +95,21 @@ fn read(dir: &Path, top: &Path, own: bool, others: &HashSet<PathBuf>) -> Result<
     r.commits = line(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_some();
     let remotes = line(dir, &["remote"]).unwrap_or_default();
     let name = remotes.lines().find(|n| *n == "origin").or(remotes.lines().next());
+    // A remote on this disk goes with it. What it has is not safe.
+    let away = |n: &&str| line(dir, &["remote", "get-url", n]).is_some_and(|u| !is_here(dir, &u));
+    let away: Vec<&str> = remotes.lines().filter(away).collect();
+    r.remote_here = name.is_some() && away.is_empty();
+    let known: Vec<String> = away.iter().map(|n| format!("--remotes={n}")).collect();
     r.remote = name.and_then(|n| line(dir, &["remote", "get-url", n])).map(|u| without_login(&u));
 
     let mut log = vec!["log", "--format=%h%x1f%ct%x1f%s%x1e", "--branches"];
     if r.commits {
         log.push("HEAD");
     }
-    log.extend(["--not", "--remotes"]);
+    if !known.is_empty() {
+        log.push("--not");
+        log.extend(known.iter().map(String::as_str));
+    }
     if !own {
         log.extend(["--", "."]);
     }
@@ -121,7 +132,22 @@ fn read(dir: &Path, top: &Path, own: bool, others: &HashSet<PathBuf>) -> Result<
         }
     }
 
-    let status = git(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."])?;
+    if own {
+        only_tagged(dir, &known, &mut r);
+        hidden_changes(dir, &mut r);
+    }
+
+    // Repositories inside are looked at one by one. Here git would start with their settings, not ours.
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=normal",
+        "--ignore-submodules=dirty",
+        "--",
+        ".",
+    ];
+    let status = git(dir, &args)?;
     let mut entries = status.split(|b| *b == 0);
     while let Some(e) = entries.next() {
         if e.len() < 4 {
@@ -154,6 +180,89 @@ fn read(dir: &Path, top: &Path, own: bool, others: &HashSet<PathBuf>) -> Result<
     Ok(r)
 }
 
+/// Commits made here that only a tag still reaches. Tags that came from elsewhere are left out, since nothing on this
+/// disk says whether a tag was pushed.
+fn only_tagged(dir: &Path, known: &[String], r: &mut Repo) {
+    let mut args = vec!["log", "--format=%H%x1f%ct%x1f%s", "--tags", "--not", "--branches"];
+    args.extend(known.iter().map(String::as_str));
+    if r.commits {
+        args.push("HEAD");
+    }
+    let Some(tagged) = line(dir, &args) else { return };
+    let made = line(dir, &["log", "-g", "--format=%H", "HEAD"]).unwrap_or_default();
+    let made: HashSet<&str> = made.lines().collect();
+    for l in tagged.lines() {
+        let mut parts = l.splitn(3, '\x1f');
+        if let (Some(id), Some(time), Some(subject)) = (parts.next(), parts.next(), parts.next())
+            && made.contains(id)
+        {
+            r.unpushed_total += 1;
+            if r.unpushed.len() < SHOWN {
+                r.unpushed.push(Commit {
+                    id: id.chars().take(9).collect(),
+                    subject: subject.into(),
+                    time: time.parse().unwrap_or(0),
+                });
+            }
+        }
+    }
+}
+
+/// Files that git was told not to look at (skip-worktree, assume-unchanged), but that differ from the last commit.
+fn hidden_changes(dir: &Path, r: &mut Repo) {
+    let list = git(dir, &["ls-files", "-v", "-s", "-z"]).unwrap_or_default();
+    let mut files = Vec::new();
+    for entry in list.split(|b| *b == 0) {
+        let entry = String::from_utf8_lossy(entry);
+        // "S 100644 <id> 0<tab>path". Small letters and S are the marks.
+        let Some((head, path)) = entry.split_once('\t') else { continue };
+        let mut head = head.split(' ');
+        let marked = head
+            .next()
+            .is_some_and(|m| m == "S" || m.starts_with(|c: char| c.is_ascii_lowercase()));
+        if let (true, Some(id)) = (marked, head.nth(1))
+            && std::fs::symlink_metadata(dir.join(path)).is_ok_and(|m| m.is_file())
+        {
+            files.push((id.to_owned(), path.to_owned()));
+        }
+    }
+    for part in files.chunks(200) {
+        let mut args = vec!["hash-object", "--no-filters", "--"];
+        args.extend(part.iter().map(|(_, p)| p.as_str()));
+        let ids = line(dir, &args).unwrap_or_default();
+        let mut ids = ids.lines();
+        for (id, path) in part {
+            // No answer means unsure, and unsure means changed.
+            if ids.next() != Some(id) {
+                r.changed_total += 1;
+                if r.changed.len() < SHOWN {
+                    r.changed.push(path.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Whether a remote address is a folder on the disk of the project.
+fn is_here(dir: &Path, url: &str) -> bool {
+    let path = match url.strip_prefix("file://") {
+        Some(p) => p,
+        None if url.contains("://") => return false,
+        // host:folder, but not C:\folder.
+        None if url.split('/').next().is_some_and(|h| h.contains(':')) && !(cfg!(windows) && url.as_bytes().get(1) == Some(&b':')) => {
+            return false;
+        }
+        None => url,
+    };
+    !crate::platform::real(&dir.join(path)).is_ok_and(|p| crate::platform::apart(dir, &p))
+}
+
+/// Whether the copy of this folder would hold its whole history. A worktree keeps it elsewhere, a shared clone parts of it.
+pub fn whole_history(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) && !git.join("objects/info/alternates").exists()
+}
+
 /// Which of the folders hold at least one tracked file.
 pub fn tracked(dir: &Path, folders: &[&Path]) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
@@ -173,6 +282,23 @@ pub fn tracked(dir: &Path, folders: &[&Path]) -> Result<Vec<PathBuf>, String> {
         }
     }
     Ok(out)
+}
+
+/// What git ignores in this project, relative to it. A folder that is ignored as a whole ends with /.
+pub fn ignored_files(dir: &Path) -> Result<Vec<String>, String> {
+    let args = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--",
+        ".",
+    ];
+    let list = git(dir, &args)?;
+    let names = list.split(|b| *b == 0).filter(|n| !n.is_empty());
+    Ok(names.map(|n| String::from_utf8_lossy(n).into_owned()).collect())
 }
 
 /// Whether git already ignores the file.

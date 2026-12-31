@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tezgah_core::Backup;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -12,6 +14,10 @@ pub struct Settings {
     /// Projects the user does not want to see.
     pub hidden: Vec<PathBuf>,
     pub language: Language,
+    /// The last copy of each project on another disk.
+    pub backups: HashMap<PathBuf, Backup>,
+    /// Where the last copies went.
+    pub backup_folder: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -57,6 +63,16 @@ mod tests {
             roots: vec!["/a b/ü".into()],
             hidden: vec![],
             language: Language::Tr,
+            backups: HashMap::from([(
+                "/a b/ü/x".into(),
+                Backup {
+                    file: "/usb/x".into(),
+                    time: 7,
+                    bytes: 1,
+                    state: u64::MAX,
+                },
+            )]),
+            backup_folder: Some("/usb".into()),
         };
         s.save(&file).unwrap();
         assert_eq!(Settings::load(&file), s);

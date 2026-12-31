@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use crate::backup::Backup;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Project {
     pub path: PathBuf,
@@ -14,6 +16,14 @@ pub struct Project {
     pub leftovers: Vec<Leftover>,
     /// The disk compresses files, so less space comes free than the sizes say.
     pub compressed: bool,
+    /// What git ignores and is no leftover. It is on no remote either.
+    pub ignored: Vec<Ignored>,
+    pub ignored_total: usize,
+    pub ignored_bytes: u64,
+    /// Repositories inside the project, such as submodules, that hold work of their own.
+    pub inner: Vec<Inner>,
+    /// The newest copy that Tezgâh made on another disk and that is not known to be gone.
+    pub backup: Option<Backup>,
     /// Unix seconds of the last commit or file change.
     pub last_activity: i64,
     /// Files that look like passwords or keys and would end up in a commit, or already have.
@@ -34,6 +44,8 @@ pub enum Risk {
     Uncommitted,
     /// Git refused to answer.
     Unknown,
+    /// One of the above, but nothing changed since the copy on another disk.
+    BackedUp,
     Safe,
 }
 
@@ -53,6 +65,8 @@ pub struct Repo {
     pub branch: Option<String>,
     /// Address without user name or token.
     pub remote: Option<String>,
+    /// Every remote is a folder on the disk of the project, so none is a copy.
+    pub remote_here: bool,
     pub commits: bool,
     pub unpushed: Vec<Commit>,
     pub unpushed_total: usize,
@@ -69,6 +83,20 @@ pub struct Commit {
     pub id: String,
     pub subject: String,
     pub time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Inner {
+    /// Path inside the project.
+    pub name: String,
+    pub risk: Risk,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ignored {
+    /// Path inside the project. Ends with / for a folder.
+    pub name: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

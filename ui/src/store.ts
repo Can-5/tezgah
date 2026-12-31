@@ -1,14 +1,14 @@
 import { createMemo, createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api, type Initial, type Project, type Risk, type Settings } from "./api";
-import { pick, size as formatSize, ago as formatAgo } from "./text";
+import { pick, size as formatSize, ago as formatAgo, summary as summarise } from "./text";
 
 export type Filter = Risk | "all";
 export type Sort = "risk" | "leftovers" | "recent" | "name";
-export const RISKS: Risk[] = ["only_here", "unpushed", "uncommitted", "unknown", "safe"];
+export const RISKS: Risk[] = ["only_here", "unpushed", "uncommitted", "unknown", "backed_up", "safe"];
 
 const [initial, setInitial] = createSignal<Initial>();
-const [settings, setSettings] = createSignal<Settings>({ roots: [], hidden: [], language: "system" });
+const [settings, setSettings] = createSignal<Settings>({ roots: [], hidden: [], language: "system", backup_folder: null });
 const [projects, setProjects] = createStore<Project[]>([]);
 const [progress, setProgress] = createSignal<{ done: number; total: number } | null>(null);
 const [error, setError] = createSignal<string | null>(null);
@@ -19,18 +19,23 @@ const [sort, setSort] = createSignal<Sort>("risk");
 /** Which leftovers the clean-up sheet starts with: null is closed. */
 const [sheet, setSheet] = createSignal<string[] | null>(null);
 
+/** The same for the backup sheet. Empty means everything at risk. */
+const [backupSheet, setBackupSheet] = createSignal<string[] | null>(null);
+
 const lang = createMemo(() => pick(settings().language));
 export const t = () => lang().t;
 export const code = () => lang().code;
 export const size = (bytes: number) => formatSize(code(), bytes);
 export const ago = (time: number) => formatAgo(code(), time);
 
+export const summary = (p: Project) => summarise(t(), p, code());
+
 export const leftoverBytes = (p: Project) => p.leftovers.reduce((n, l) => n + l.bytes, 0);
 const plain = (s: string) => s.toLocaleLowerCase("tr").normalize("NFD").replace(/\p{M}/gu, "").replace(/ı/g, "i");
 
 const visible = createMemo(() => projects.filter((p) => !settings().hidden.includes(p.path)));
 const counts = createMemo(() => {
-  const n: Record<Filter, number> = { all: 0, only_here: 0, unpushed: 0, uncommitted: 0, unknown: 0, safe: 0 };
+  const n: Record<Filter, number> = { all: 0, only_here: 0, unpushed: 0, uncommitted: 0, unknown: 0, backed_up: 0, safe: 0 };
   for (const p of visible()) {
     n.all++;
     n[p.risk]++;
@@ -91,6 +96,11 @@ export async function start() {
   }
 }
 
+/** Settings that Rust changed by itself, and a new scan. */
+export async function reload() {
+  await change(api.initial().then((i) => i.settings), true);
+}
+
 /** Runs a settings command and shows its result. */
 export async function change(action: Promise<Settings | null>, scan = false) {
   try {
@@ -112,5 +122,5 @@ export function forget(leftover: string) {
 
 export {
   initial, settings, progress, error, setError, selected, select, query, setQuery, filter, setFilter, sort, setSort,
-  sheet, setSheet, visible, counts, listed, current, rescan,
+  sheet, setSheet, backupSheet, setBackupSheet, visible, counts, listed, current, rescan,
 };
