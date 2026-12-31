@@ -284,9 +284,12 @@ mod tests {
         assert_eq!(date(1_798_761_600), (2027, 1, 1));
     }
 
+    /// Windows takes no colon in names.
+    const NAME: &str = if cfg!(windows) { "a ğ" } else { "a: ğ" };
+
     fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let t = tempfile::tempdir().unwrap();
-        let (p, out) = (t.path().join("a: ğ"), t.path().join("usb"));
+        let (p, out) = (t.path().join(NAME), t.path().join("usb"));
         fs::create_dir(&p).unwrap();
         let init = std::process::Command::new("git").arg("init").current_dir(&p).output().unwrap();
         assert!(init.status.success());
@@ -326,7 +329,7 @@ mod tests {
         tar::Archive::new(zstd::Decoder::new(File::open(&one.backup.file).unwrap()).unwrap())
             .unpack(&back)
             .unwrap();
-        let back = back.join("a: ğ");
+        let back = back.join(NAME);
         for f in ["Cargo.toml", ".env", ".git/target/Cargo.toml", "src/ü.rs"] {
             assert_eq!(fs::read_to_string(back.join(f)).unwrap(), f);
         }

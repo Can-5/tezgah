@@ -44,7 +44,7 @@ jobs:
       - run: pnpm --dir ui build
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
       - if: matrix.name == 'linux-x64'
         run: ui/node_modules/.bin/playwright install --with-deps chromium && pnpm --dir ui test
       - run: tools/package.sh ${{ matrix.options }}
